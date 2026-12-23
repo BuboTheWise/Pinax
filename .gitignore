@@ -1,0 +1,21 @@
+# Build output
+build/
+.pio/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+target/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Secrets and device provisioning (never commit)
+secrets.*
+*.pem
+*.key
+provisioning.json
+wifi_credentials.*
