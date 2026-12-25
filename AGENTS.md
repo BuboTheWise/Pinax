@@ -19,7 +19,9 @@ tools/                Host-side tools: simulators, provisioning, test harnesses.
 docs/                 Specifications (current contents).
 ```
 
-Until firmware work starts, only `docs/`, `README.md`, `AGENTS.md` and `LICENSE` exist.
+Current scaffold: `firmware/` holds the PlatformIO/ESP-IDF project (HAL interfaces in
+`firmware/include/pinax_hal.h`, Sticky target in `firmware/src/hal/`), `tools/` holds
+`pinax-provision.py`, and `tests/` holds its pytest suite.
 
 ## Hardware-abstraction boundaries
 

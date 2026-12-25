@@ -81,8 +81,10 @@ hardware**).
 
 The microSD card and the ePaper panel share SPI2. The target driver must serialize access
 with a mutex, never access the SD card during a panel refresh that reads from the panel,
-and keep SD transactions short so UI refreshes are not delayed. The offline Kanban cache and
-transcript cache live on microSD when present, with internal flash fallback.
+and keep SD transactions short so UI refreshes are not delayed. The microSD card is the
+primary storage for offline Ebook Reader books (`/sdcard/books/`, and later cached
+articles), with internal LittleFS flash as the fallback when no card is inserted
+(EBOOK-SPEC.md §3). Kanban is live-only and stores nothing on the card.
 
 ## 6. Audio
 
@@ -130,3 +132,45 @@ their license allows, keeping license notices.
 6. Sensors: SHT40, RTC, BQ27220.
 7. Wi-Fi connect, HTTP to a local Hermes host, auth with session token.
 8. Deep sleep current measurement on battery.
+
+## 10. Open-source firmware, drivers, and UI: what Pinax can reuse
+
+Survey date: 2026-12-25. Licenses were read from each repository's license file and the
+GitHub license metadata. "Safe to reuse" means the license is permissive and compatible
+with Pinax's MIT license, provided the original copyright and license notice are kept.
+
+### 10.1 Seeed Studio sources
+
+| Source | What it contains | License | Pinax use |
+|---|---|---|---|
+| [Seeed-Projects/OSHW-reTerminal-Sticky](https://github.com/Seeed-Projects/OSHW-reTerminal-Sticky) (commit `7b47ebe`) | Official open-source hardware/software repository for the Sticky: schematic PDF and 3D model under `hardware/`; ESP-IDF v5.4 driver components under `examples/esp-idf/components/` (`seeed_epaper` with `driver/ssd1677.c`, `driver/ssd2677.c`, `driver/uc8179.c` and runtime controller detection; `gt911` touch; `bq27220` fuel gauge; `pcf8563` RTC; `button`); two complete examples, `peripherals` (one demo per peripheral, including the PDM microphone through the ESP-IDF `driver/i2s_pdm.h` API at 16 kHz) and `dashboard` (six-page e-paper application with a shared status bar, canvas, fonts, buttons, touch, microSD note page, deep sleep with page restore); official pin map in `pin_config.h` | **MIT** (repository `LICENSE`, "Copyright (c) 2026 Seeed Studio") | **Reuse directly.** Primary reference for the Sticky HAL: panel driver with SSD1677/SSD2677 detection, touch, buttons, mic, SD, power latch. Keep the MIT notice for any copied files. |
+| `examples/esp-idf/components/button/` inside the repository above | Vendored Espressif `espressif/button` 4.1.6 with a small Sticky patch | **Apache-2.0** (`license.txt`) | Safe to reuse; keep the Apache-2.0 notice. Prefer depending on the Espressif component registry version. |
+| [Seeed-Projects/reterminal-sticky-playground-registry](https://github.com/Seeed-Projects/reterminal-sticky-playground-registry) | Catalog of community firmware packages and the official factory firmware entry (`firmwares/sticky-factory`). The registry README says it is being retired in favor of the Sticky website submission form | **MIT** | Reference only (catalog of alternatives and their declared licenses). |
+| Official factory firmware binaries (`firmware/` catalog in OSHW-reTerminal-Sticky, releases v0.2.1 to v1.2.0) | Prebuilt merged flash images of the stock firmware only | Distributed as binaries; **no stock application source** is published in the repository | **Not reusable as code.** Pinax replaces the stock firmware entirely. The stock UI may be imitated in look and interaction (simple pages, status bar, button navigation) without copying binaries. |
+| Stock phone-app / cloud onboarding (vendor app login used to put the device online) | Closed-source app and cloud service | Proprietary | **Intentionally replaced** by Pinax zero-cloud provisioning: USB-C serial JSON or the local `Pinax-Setup` access point at `192.168.4.1` (SPEC.md §5). No vendor account, app, or internet is required. |
+| [Seeed-Studio/Seeed_GFX](https://github.com/Seeed-Studio/Seeed_GFX) | Arduino/PlatformIO graphics library for Seeed displays (TFT_eSPI derivative) | GitHub reports "Other" (NOASSERTION); `license.txt` carries the upstream notices and an MIT license statement | Usable with notice retention, but **not needed**: it targets Arduino, while Pinax uses ESP-IDF and the `seeed_epaper` component. |
+| [Seeed-Studio/Seeed_GFX2](https://github.com/Seeed-Studio/Seeed_GFX2) | Newer Seeed graphics library | GitHub reports "Other" (NOASSERTION); `LICENSE` contains an MIT license text, "Copyright (c) 2026 Seeed Studio" | Same as above: not needed for the ESP-IDF target. |
+| [Seeed-Projects/OSHW-reTerminal-Series-E-D](https://github.com/Seeed-Projects/OSHW-reTerminal-Series-E-D) | Open hardware/software for the reTerminal E1001/E1002 and related e-paper products | **MIT** | Reference only. Those boards are different hardware; do not assume the Sticky pin map. |
+
+Panel detection confirmed in Seeed's own driver (`seeed_epaper/epaper_panel.c`,
+`resolve_panel_model`): reset the panel, write command `0x70`, read one byte; `0x07`
+selects SSD2677, any other value selects SSD1677, and a failed read aborts initialization.
+This matches §4.
+
+### 10.2 Community Sticky firmware (reference for UI and reader design)
+
+| Project | Purpose | License | Pinax use |
+|---|---|---|---|
+| [FaiyuetCik/EasyREAD](https://github.com/FaiyuetCik/EasyREAD) | Offline EPUB reader for the Sticky | MIT | Reference for reader layout ideas; review before copying any code |
+| [crosspoint-reader/crosspoint-reader](https://github.com/crosspoint-reader/crosspoint-reader) | Open-source e-reader firmware | MIT | Reference for reader layout ideas |
+| [Sticky-OS/sticky-os](https://github.com/Sticky-OS/sticky-os) | Multi-app firmware including books | MIT | Reference |
+| [limengdu/reTerminal_Sticky_Bunny](https://github.com/limengdu/reTerminal_Sticky_Bunny) | ESP-IDF + PlatformIO app suite | MIT | Reference for PlatformIO + ESP-IDF project layout |
+| [bigbag/papyrix-reader](https://github.com/bigbag/papyrix-reader) | E-paper reader with EPUB/FB2/MD/TXT support | **MIT + NO CLAUDE (MITNC-1.0)**, not plain MIT | **Do not copy code** into Pinax; the added restriction is not compatible with plain MIT reuse |
+
+### 10.3 Decision
+
+Pinax is custom firmware from day one. It builds on Seeed's MIT ESP-IDF drivers and pin
+map from OSHW-reTerminal-Sticky, keeps the stock firmware's simple page-and-status-bar
+look as a design reference only, and replaces the stock app/cloud onboarding with local
+USB-C or `Pinax-Setup` provisioning. No stock binary, vendor app, or cloud service is part
+of Pinax.

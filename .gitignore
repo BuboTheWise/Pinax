@@ -19,3 +19,6 @@ secrets.*
 *.key
 provisioning.json
 wifi_credentials.*
+pinax-config.json
+__pycache__/
+.pytest_cache/

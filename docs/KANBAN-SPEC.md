@@ -4,6 +4,13 @@ Status: draft specification.
 The Hermes Kanban board is a **first-class** Pinax screen: the device must be able to see
 the board and manage cards, not just chat.
 
+**Live-only.** Kanban on Pinax is an interactive live view of the Hermes Kanban API.
+Pinax reads the board and moves or edits cards directly against the live API. There is
+**no offline Kanban cache and no offline edit queue**: when the Hermes host is
+unreachable, the Kanban screen shows an "Offline" notice instead of board data, and card
+changes are not accepted until the host is reachable again. The microSD card is reserved
+for offline Ebook Reader storage (see [EBOOK-SPEC.md](EBOOK-SPEC.md)).
+
 ## 1. Upstream verification
 
 Verified against `NousResearch/hermes-agent` `main`, commit `2f8381f` (2026-12-23), files:
@@ -241,24 +248,21 @@ reason (e.g. blocking parents).
   user's action. Before applying a move, Pinax may refetch `GET /tasks/{id}`; if the status
   changed since display, show "Card changed to <status> — apply anyway?" (configurable).
 - **Dependency refusals (409):** never retried automatically; show the blocking parents.
-- **Idempotency:** card creation sends an `idempotency_key` so replayed outbox items do not
+- **Idempotency:** card creation sends an `idempotency_key` so a retried request does not
   create duplicates. Status moves are naturally idempotent when the target equals the
   current status only if the server accepts it; otherwise a replay that gets 409 is treated
   as "already changed" and resolved by refetching.
 - **Deleted cards (404):** remove from local view and show a brief notice.
 
-## 6. Offline read cache
+## 6. Unreachable host (no offline cache)
 
-- After every successful `GET /board`, store the response JSON as a snapshot:
-  microSD `/pinax/cache/<host>/<board>.json` when a card is present, otherwise internal
-  flash (LittleFS). Store `GET /tasks/{id}` details for recently opened cards (LRU, e.g. 20).
-- Offline, the Kanban screen shows the snapshot with an "Offline · last updated HH:MM"
-  banner. Detail views work for cached cards.
-- Mutations made offline go to the persistent outbox (SPEC.md §4.9) and are shown as
-  pending. On reconnect they are replayed in order; each result is recorded, and failures
-  stay visible in a "Pending changes" list for retry or discard.
-- Cache files contain card titles and bodies, which may be sensitive; they stay on the
-  device and are cleared by "Reset device" in Settings.
+- Kanban is live-only. Pinax does not store board snapshots, card details, or pending
+  card changes on microSD or internal flash.
+- The currently displayed board is kept in RAM only while the Kanban screen is open.
+- If a fetch or a card change fails because the host is unreachable or returns an auth
+  error, the Kanban screen shows "Offline" or "Check credentials" and keeps the last
+  live view in RAM marked stale until the next successful fetch. No change is queued.
+- A card change is applied only when the live API confirms it.
 
 ## 7. Open items
 

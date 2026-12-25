@@ -1,0 +1,18 @@
+idf_component_register(
+    SRCS
+        "main.cpp"
+        "hal/reterminal_sticky.cpp"
+        "ui/screens.cpp"
+        "reader/ebook_reader.cpp"
+    INCLUDE_DIRS
+        "."
+        "../include"
+        "hal"
+        "ui"
+        "net"
+        "reader"
+    REQUIRES
+        nvs_flash
+        esp_driver_gpio
+        esp_driver_spi
+)

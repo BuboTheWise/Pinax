@@ -1,6 +1,6 @@
 # Pinax Core Architecture & Requirements Specification
 
-Status: draft specification (no firmware implemented yet).
+Status: draft specification. A firmware scaffold lives under `firmware/` and the host provisioning tool under `tools/`; device behavior is not implemented yet.
 Scope: a generic physical Hermes companion. Reference Target #1 is the Seeed Studio
 reTerminal Sticky (see [HARDWARE-STICKY.md](HARDWARE-STICKY.md)).
 
@@ -22,6 +22,8 @@ Anything not confirmed there is marked **TBD pending local Hermes version check*
 5. Be quiet by default and degrade gracefully when Hermes is unreachable.
 6. Provide a path to Tailscale/Headscale reachability beyond the LAN. See
    [TAILSCALE-DESIGN.md](TAILSCALE-DESIGN.md).
+7. Double as an offline **ebook reader** for plain-text, Markdown, and EPUB books, with
+   no network required. See [EBOOK-SPEC.md](EBOOK-SPEC.md).
 
 ## 2. Non-goals
 
@@ -42,7 +44,7 @@ flowchart TB
     subgraph APP["Application (Pinax Core)"]
         SM["Screen state machine"]
         SESS["Conversation session manager"]
-        KAN["Kanban client + cache"]
+        KAN["Kanban client (live API)"]
         Q["Offline outbox queue"]
         CFG["Config / provisioning store"]
     end
@@ -74,7 +76,8 @@ flowchart TB
   model with 1-bit and 4-gray modes).
 - Own the Hermes protocol clients, authentication header construction, JSON parsing,
   retries, and the offline outbox.
-- Own the Kanban model, local cache, and pending-change log.
+- Own the Kanban model for the live board view. Kanban is live-only: no offline
+  Kanban cache and no offline Kanban edit queue.
 - Never reference pins, controllers, or vendor SDK types.
 
 ### 3.2 HAL interfaces
@@ -132,8 +135,10 @@ streaming response callback, WebSocket open/send/receive, reachability state.
 #### Storage & Clock
 
 - Key-value store for config and credentials (NVS on ESP32).
-- File storage for caches (Kanban snapshot, conversation transcript), preferably microSD
-  when present, with internal flash fallback.
+- File storage: the microSD card is the primary store for offline Ebook Reader books
+  (`/sdcard/books/`, and later cached articles), with internal LittleFS flash as the
+  fallback when no card is inserted (EBOOK-SPEC.md §3). Kanban is live-only and is not
+  cached to storage.
 - Wall clock (RTC where available) for timestamps and "last updated" display.
 
 ---
@@ -290,7 +295,7 @@ sequenceDiagram
 
 - The device stores a list of Hermes hosts (4.3) and one active host.
 - Switching: Settings → Hermes hosts, or a long-press shortcut on the Home screen.
-- Each host keeps its own conversation session and Kanban cache.
+- Each host keeps its own conversation session and active Kanban board selection.
 - Profiles on one host: if Hermes multiplexes profiles under `/p/<profile>/` on the API
   server, a host entry may pin a profile. Kanban boards are selected with the `board`
   query parameter (see KANBAN-SPEC.md).
@@ -307,15 +312,15 @@ sequenceDiagram
 
 ### 4.9 Offline queue and graceful degradation
 
-- **Outbox:** prompts and Kanban mutations made while the host is unreachable are stored in
-  a persistent FIFO outbox with timestamps and idempotency keys where the API supports them
-  (Kanban card creation accepts `idempotency_key`).
+- **Outbox (chat prompts only):** prompts made while the host is unreachable are stored in
+  a persistent FIFO outbox with timestamps. Kanban is live-only: Kanban card changes are
+  never queued offline (KANBAN-SPEC.md §6).
 - **Flush:** on reconnect, replay in order; stop and surface an error on the first rejected
   item rather than dropping it silently.
 - **Chat prompts** are not auto-sent after a long delay without showing them first
   (configurable; default: ask on screen before sending prompts older than 10 minutes).
-- **Reads:** show cached conversation and Kanban snapshot with a "last updated" time and an
-  offline badge.
+- **Reads:** show the cached conversation with a "last updated" time and an offline badge.
+  The Kanban screen shows "Offline" when the host is unreachable.
 - **Wi-Fi loss:** retry with exponential backoff; in battery mode, stop retrying and wait for
   the next user interaction to save power.
 
@@ -323,10 +328,20 @@ sequenceDiagram
 
 ## 5. Provisioning
 
-1. First boot shows a setup screen. Options:
-   - BLE provisioning from a phone (Phase 2/3), or
-   - a temporary Wi-Fi access point served by the device with a small setup page, or
+Zero-cloud provisioning: no vendor app, no account, no internet.
+
+1. First boot without stored configuration shows the setup screen. Options:
+   - **USB-C serial (primary):** the host tool `tools/pinax-provision.py config` sends one
+     line `PINAX_SET_CONFIG {json}` over the USB-C serial port. The device validates the
+     JSON, stores it in NVS, and replies `PINAX_OK` or `PINAX_ERR <reason>`.
+   - **Local setup access point:** the device starts an open AP named `Pinax-Setup` and
+     serves a small setup page at `http://192.168.4.1` in any browser. The AP stops as
+     soon as configuration is saved.
    - microSD file `pinax-config.json` (removed after import).
+   - BLE provisioning from a phone (Phase 2/3).
+   Configuration JSON fields: `ssid`, `password`, `hermes_url` (for example
+   `http://<hermes-host>:9119`), optional `api_url`, `device_name`, `timezone`.
+   Secrets are never echoed back over serial or shown on the setup page.
 2. Setup collects: Wi-Fi SSID/password, Hermes host address and ports, dashboard credential,
    API server key, device name, time zone.
 3. Credentials are stored in NVS (flash encryption recommended where supported) and never
@@ -341,7 +356,10 @@ Display HAL.
 
 ### 6.1 Navigation model
 
-- Screens: **Home**, **Conversation**, **Kanban**, **Status/Settings**.
+- Screens: **Home**, **Conversation**, **Kanban**, **Status/Settings**, **Reader**
+  (library and reading screens, see [EBOOK-SPEC.md](EBOOK-SPEC.md)).
+- Modes: **Kanban / Hermes** mode (Home, Conversation, Kanban, Settings) and **Reader**
+  mode. A long-press of OK (AI button, at least 1.5 s) switches between the two modes.
 - Touch: tap targets, swipe left/right between top-level screens.
 - Buttons: AI/OK = primary action (select / push-to-talk hold); Up/Down = scroll or move
   selection; long-press AI = back to Home.
@@ -400,7 +418,7 @@ See [KANBAN-SPEC.md](KANBAN-SPEC.md).
 | R2 | Send text prompts and display replies, scrollable | 1 |
 | R3 | View Kanban board, columns, card details | 1 |
 | R4 | Move Kanban cards between columns and mark done | 1 |
-| R5 | Offline cache of board and last conversation | 1 |
+| R5 | Offline cache of the last conversation; Kanban is live-only (no offline Kanban cache or edit queue) | 1 |
 | R6 | Buzzer muted by default; visual status feedback | 1 |
 | R7 | Support both Sticky display controllers | 1 |
 | R8 | Docked always-on and battery deep-sleep modes | 1 |
@@ -411,6 +429,8 @@ See [KANBAN-SPEC.md](KANBAN-SPEC.md).
 | R13 | Multiple Hermes hosts, switchable | 2 |
 | R14 | BLE GATT phone bridge for tailnet roaming | 3 |
 | R15 | Second hardware target (Linux SBC + e-ink) with native Tailscale/Headscale | 3 |
+| R16 | Zero-cloud provisioning over USB-C serial JSON and the local `Pinax-Setup` AP | 1 |
+| R17 | Offline ebook reader: TXT/Markdown/prepared EPUB, microSD `/sdcard/books/` primary with LittleFS fallback, NVS bookmarks, Wi-Fi off | 1 |
 
 ---
 
@@ -424,8 +444,9 @@ See [KANBAN-SPEC.md](KANBAN-SPEC.md).
 - Hermes client: reachability, `/v1/responses` chat, Kanban `GET /board`,
   `GET /tasks/{id}`, `PATCH /tasks/{id}` for status moves.
 - Screens: Home, Conversation, Kanban, Settings.
-- Offline read cache on microSD/flash.
+- Kanban live view and card moves directly against the live Kanban API (no offline Kanban cache).
 - Quiet defaults.
+- Offline ebook reader mode (EBOOK-SPEC.md): library on microSD with flash fallback.
 
 ### Phase 2 — Voice + Kanban editing + keyboard
 
