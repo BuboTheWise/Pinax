@@ -1,5 +1,9 @@
 # Pinax
 
+> He wrote signs upon a folded tablet (*pinax*), that the bearer might show it and be known.
+>
+> — after Homer, *Iliad*, Book VI (c. 750 BC)
+
 **Pinax** (ancient Greek *πίναξ*, a small portable writing tablet hung on a wall) is a
 **local-first physical companion firmware and protocol for interacting with Hermes agents**.
 
