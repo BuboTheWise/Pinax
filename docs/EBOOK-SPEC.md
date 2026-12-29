@@ -1,7 +1,8 @@
 # Pinax Offline Ebook Reader Specification
 
-Status: draft specification. Scaffold present under `firmware/src/reader/` and
-`tools/pinax-provision.py`; reader behavior is not implemented yet.
+Status: draft specification. **Not in Phase 1 (MVP).** Scaffold present under
+`firmware/src/reader/` and `tools/pinax-provision.py`; reader behavior is not implemented
+yet. Implement this spec in a later phase (SPEC.md §8).
 Parent specification: [SPEC.md](SPEC.md). Hardware: [HARDWARE-STICKY.md](HARDWARE-STICKY.md).
 
 ## 1. Purpose

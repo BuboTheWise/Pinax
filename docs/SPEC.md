@@ -5,25 +5,31 @@ Scope: a generic physical Hermes companion. Reference Target #1 is the Seeed Stu
 reTerminal Sticky (see [HARDWARE-STICKY.md](HARDWARE-STICKY.md)).
 
 Verification note: Hermes endpoint details in this document were checked against the
-upstream `NousResearch/hermes-agent` source on `main` (commit `2f8381f`, 2026-12-23).
-Anything not confirmed there is marked **TBD pending local Hermes version check**.
+upstream `NousResearch/hermes-agent` source on `main` (commit `a892beb8c6cd46b828145f73bc1285ed9da787e2`,
+2026-12-29). Anything not confirmed there is marked **TBD pending local Hermes version check**.
+
+**Phase 1 is the owner MVP:** core Wi-Fi configuration, connect to Hermes Desktop/Webapp on
+the LAN, pick any Hermes agent (profile) and talk to it by voice, show the reply as text on
+the e-paper, and view the Hermes Kanban board read-only. Later phases are listed in §8.
 
 ---
 
 ## 1. Goals
 
-1. Let a person interact with a local Hermes agent from a small physical device: send a
-   prompt (typed, preset, or spoken), read the answer, and continue the conversation.
-2. Make the Hermes **Kanban** board a first-class screen: view, filter, move cards, mark
-   done, and (later) create and edit cards. See [KANBAN-SPEC.md](KANBAN-SPEC.md).
-3. Work entirely on the local network with no cloud account, no vendor portal, and no
+1. Configure Wi-Fi and the Hermes host with zero cloud, then stay connected on the LAN.
+2. List the Hermes agents (profiles) on that host, let the user pick any one, and hold a
+   conversation with the chosen agent.
+3. Push-to-talk on the PDM microphone; speech-to-text runs on Hermes via
+   `POST /api/audio/transcribe`; the agent's reply is shown as text on the e-paper.
+4. View the Hermes **Kanban** board read-only. See [KANBAN-SPEC.md](KANBAN-SPEC.md).
+5. Work entirely on the local network with no cloud account, no vendor portal, and no
    internet connection.
-4. Support one core codebase across several hardware targets through HAL interfaces.
-5. Be quiet by default and degrade gracefully when Hermes is unreachable.
-6. Provide a path to Tailscale/Headscale reachability beyond the LAN. See
-   [TAILSCALE-DESIGN.md](TAILSCALE-DESIGN.md).
-7. Double as an offline **ebook reader** for plain-text, Markdown, and EPUB books, with
-   no network required. See [EBOOK-SPEC.md](EBOOK-SPEC.md).
+6. Support one core codebase across several hardware targets through HAL interfaces.
+7. Be quiet by default and degrade gracefully when Wi-Fi or Hermes is unreachable.
+
+Later-phase goals (not Phase 1): Kanban card moves and editing, offline ebook reader
+([EBOOK-SPEC.md](EBOOK-SPEC.md)), BLE keyboard, offline outbox replay, Tailscale/Headscale
+and the BLE phone bridge ([TAILSCALE-DESIGN.md](TAILSCALE-DESIGN.md)).
 
 ## 2. Non-goals
 
@@ -34,6 +40,8 @@ Anything not confirmed there is marked **TBD pending local Hermes version check*
 - Audio playback of spoken replies on the Sticky: it has a passive buzzer only, no speaker.
 - Standard Bluetooth audio (A2DP/HFP): the ESP32-S3 has BLE 5.0 only, no Classic Bluetooth.
 - Replacing the Hermes Desktop/Webapp UI. Pinax is a companion, not a full dashboard.
+- Backing up the stock firmware on the device. Restore uses Seeed's published factory
+  image (README.md, "Restore stock firmware").
 
 ---
 
@@ -43,14 +51,13 @@ Anything not confirmed there is marked **TBD pending local Hermes version check*
 flowchart TB
     subgraph APP["Application (Pinax Core)"]
         SM["Screen state machine"]
-        SESS["Conversation session manager"]
-        KAN["Kanban client (live API)"]
-        Q["Offline outbox queue"]
+        SESS["Per-agent conversation session"]
+        PICK["Agent picker"]
+        KAN["Kanban client (read-only live API)"]
         CFG["Config / provisioning store"]
     end
     subgraph PROTO["Protocol clients (Pinax Core)"]
-        HC["Hermes HTTP/WS client<br/>auth, JSON, streaming"]
-        BR["Bridge framing (BLE GATT)"]
+        HC["Hermes HTTP client<br/>auth, JSON"]
     end
     subgraph HALI["HAL interfaces"]
         D["Display"]
@@ -62,9 +69,9 @@ flowchart TB
     end
     subgraph TGT["Target implementation (targets/sticky, ...)"]
         TD["Panel driver (SSD1677 / SSD2677)"]
-        TI["Buttons, touch, BLE HID"]
+        TI["Buttons, touch"]
         TA["PDM mic"]
-        TT["Wi-Fi, BLE"]
+        TT["Wi-Fi"]
         TP["Battery, charger, sleep"]
     end
     APP --> PROTO --> HALI --> TGT
@@ -74,9 +81,10 @@ flowchart TB
 
 - Own all UX state and screen rendering logic (layout in a target-independent framebuffer
   model with 1-bit and 4-gray modes).
-- Own the Hermes protocol clients, authentication header construction, JSON parsing,
-  retries, and the offline outbox.
-- Own the Kanban model for the live board view. Kanban is live-only: no offline
+- Own the Hermes protocol clients, authentication header construction, JSON parsing, and
+  retries.
+- Own the agent list, the chosen profile, and one conversation session id per profile.
+- Own the Kanban model for the live read-only board view. Kanban is live-only: no offline
   Kanban cache and no offline Kanban edit queue.
 - Never reference pins, controllers, or vendor SDK types.
 
@@ -101,44 +109,40 @@ after a configurable number of partials (default 10) or on navigation between sc
 
 - Physical buttons with events: press, release, long-press, repeat. Sticky: AI/OK, Up, Down.
 - Capacitive touch: tap, long-press, swipe (up/down/left/right) with coordinates mapped to
-  the current rotation. Sticky: GT911.
-- Optional BLE HID keyboard (Phase 2): key events delivered as text input plus navigation keys.
+  the current rotation. Sticky: GT911. Touch is optional for Phase 1; buttons are required.
+- BLE HID keyboard is a later phase and is not part of Phase 1.
 - Reset is a hardware function and is not exposed to core.
 
 #### Audio-In HAL
 
 - Capture from PDM or I2S microphone as 16-bit PCM mono (target sample rate 16 kHz).
-- Modes: push-to-talk (hold AI button or on-screen button) and optional VAD auto-stop.
-- Framing: core requests either a complete clip (WAV container, for one-shot upload) or
-  chunked PCM. Opus encoding on the device is optional and only required for the BLE bridge
-  path if bandwidth requires it (see TAILSCALE-DESIGN.md); WAV/PCM is the LAN default.
+- Mode for Phase 1: push-to-talk (hold the AI button). VAD auto-stop is not required.
+- Framing: core requests a complete clip as a WAV container in PSRAM for one-shot upload.
 
 #### Transport HAL
 
 | Transport | Phase | Notes |
 |---|---|---|
-| Wi-Fi LAN HTTP/WS | 1 | Primary. Plain HTTP on a trusted LAN; optional HTTPS via a local reverse proxy (**TBD pending local Hermes version check** for TLS setup) |
-| BLE 5.0 GATT relay | 3 | Device is a GATT peripheral/central to a phone bridge app; see TAILSCALE-DESIGN.md |
-| VPN / Tailscale path | 1–3 | Tier 1 is transparent (subnet router); Tier 3b native on Linux targets |
+| Wi-Fi LAN HTTP | 1 | Primary. Plain HTTP on a trusted LAN |
+| BLE 5.0 GATT relay | later | See TAILSCALE-DESIGN.md |
+| VPN / Tailscale path | later | See TAILSCALE-DESIGN.md |
 
 The Transport HAL exposes: connect, request (method, path, headers, body) → response,
-streaming response callback, WebSocket open/send/receive, reachability state.
+and reachability state.
 
 #### Power HAL
 
 - Report power source (USB vs battery), battery percentage, charging state.
-- Modes: **docked** (USB-C, always-on, Wi-Fi connected, periodic polling) and **battery**
-  (radio off between interactions, light sleep between inputs, deep sleep after idle timeout,
-  wake on button/touch).
+- Phase 1 requires the Sticky power-hold pins at boot (HARDWARE-STICKY.md §7). Docked
+  always-on and battery deep-sleep policy may land after the MVP screens work; the MVP
+  must still boot on battery.
 - Expose idle timers to core; core decides when the UI may go idle.
 
 #### Storage & Clock
 
-- Key-value store for config and credentials (NVS on ESP32).
-- File storage: the microSD card is the primary store for offline Ebook Reader books
-  (`/sdcard/books/`, and later cached articles), with internal LittleFS flash as the
-  fallback when no card is inserted (EBOOK-SPEC.md §3). Kanban is live-only and is not
-  cached to storage.
+- Key-value store for config and credentials (NVS on ESP32), namespace `pinax_cfg`.
+- File storage is not required for Phase 1. The microSD path is reserved for the later
+  ebook reader (EBOOK-SPEC.md §3). Kanban is live-only and is not cached to storage.
 - Wall clock (RTC where available) for timestamps and "last updated" display.
 
 ---
@@ -151,29 +155,34 @@ Hermes exposes more than one local HTTP service. Pinax uses two:
 
 | Service | Default port | Used for | Auth |
 |---|---|---|---|
-| Dashboard / Webapp backend (`hermes dashboard`, `hermes serve`, `hermes webapp`) | `9119` for the dashboard backend in source; the Webapp docs use `9120`. **Port is configurable on the device.** | Kanban plugin API `/api/plugins/kanban/...`, speech-to-text `/api/audio/transcribe`, `/api/status` | Loopback needs none; a LAN bind requires a registered provider: `session-token`, `basic`, or self-hosted OIDC |
-| Gateway API server (OpenAI-compatible) | `8642` (`API_SERVER_PORT`) | Chat: `/v1/responses`, `/v1/chat/completions`, `/v1/runs`, `/v1/health`, `/v1/models` | `Authorization: Bearer <API_SERVER_KEY>` |
+| Dashboard / Webapp backend (`hermes dashboard`, default port **9119** in `hermes_cli/web_server.py` and `hermes_cli/subcommands/dashboard.py`) | `9119` (configurable on the device) | `GET /api/status`, `GET /api/profiles`, `POST /api/audio/transcribe`, Kanban `/api/plugins/kanban/...` | Loopback can use an ephemeral token; a LAN bind requires a registered provider. Phase 1 uses the `session-token` provider |
+| Gateway API server (OpenAI-compatible) | `8642` (`API_SERVER_PORT`, default 8642 in `hermes_cli/service_manager.py`) | Chat sessions, `GET /v1/models`, `GET /v1/health` | `Authorization: Bearer <API_SERVER_KEY>` |
 
-The API server must be enabled on the Hermes host (`API_SERVER_KEY` set). Whether the API
-server is reachable from other LAN hosts by default (bind address) is
+The API server must be enabled on the Hermes host (`API_SERVER_KEY` set). Profile
+multiplexing (`gateway.multiplex_profiles`) must be on when more than one profile should
+be reachable on the shared API server listener (`gateway/platforms/api_server.py` module
+docstring). Whether a given local install already has those flags set is
 **TBD pending local Hermes version check**.
 
 ### 4.2 Authentication (zero internet)
 
 Pinax stores credentials per Hermes host and never sends them anywhere else.
 
-1. **Session token (preferred for the dashboard backend).** Provision
-   `HERMES_DASHBOARD_SESSION_TOKEN` on the Hermes host. The device sends
-   `Authorization: Bearer <token>`. This provider is non-interactive: no login page,
-   cookies, or refresh; rotation means changing the token on the host. WebSocket upgrades
-   carry the credential as `?token=`.
-2. **Basic auth.** `hermes webapp password --username <name>` style local credentials,
-   sent as `Authorization: Basic <base64(user:pass)>`. Exact header handling for
-   non-browser clients is **TBD pending local Hermes version check**.
-3. **Self-hosted OIDC.** Possible but interactive/browser-oriented; not a Phase 1 target for
-   a microcontroller. Pinax may instead be given a token issued for devices.
-   **TBD pending local Hermes version check.**
-4. **API server key.** `Authorization: Bearer <API_SERVER_KEY>` for `/v1/*`.
+1. **Dashboard session token (Phase 1).** Provision `HERMES_DASHBOARD_SESSION_TOKEN` on the
+   Hermes host (`hermes_cli/web_server_session_token.py`). The dashboard accepts the token as
+   `Authorization: Bearer <token>` or as the dedicated header `X-Hermes-Session-Token`
+   (`hermes_cli/web_server.py` `_SESSION_HEADER_NAME`; `hermes_cli/web_server_boundary.py`
+   `loopback_browser_token` checks the dedicated header first, then Bearer;
+   `hermes_cli/dashboard_auth/middleware.py` `_session_token_header_session`). Pinax sends
+   `Authorization: Bearer <token>` on dashboard requests. `GET /api/status` is on
+   `PUBLIC_API_PATHS` and does not require the token
+   (`hermes_cli/dashboard_auth/public_paths.py`).
+2. **API server key.** `Authorization: Bearer <API_SERVER_KEY>` for API-server routes
+   (`gateway/platforms/api_server.py` `_check_auth`). Under `/p/<profile>/`, a named profile
+   uses that profile's own `API_SERVER_KEY` and fails closed if none is configured
+   (`_expected_api_key`). Phase 1 stores one API key; if a named profile rejects it with 401,
+   the Conversation screen shows "Check credentials".
+3. **Basic auth and self-hosted OIDC** are not Phase 1 targets.
 
 Nous Portal OAuth is explicitly not used.
 
@@ -182,79 +191,148 @@ Host setup sketch (placeholders only):
 ```bash
 # On the Hermes host: bind the dashboard/webapp to the LAN and provision a session token
 export HERMES_DASHBOARD_SESSION_TOKEN="<long-random-token>"
-hermes webapp --host 0.0.0.0 --port 9120 --no-open
 # Enable the OpenAI-compatible API server with its own key
 export API_SERVER_KEY="<long-random-key>"
+# Serve more than one profile on the shared API listener
+# gateway.multiplex_profiles: true
 ```
 
-The exact flags for LAN binding are **TBD pending local Hermes version check**. Keep the
-Hermes ports on the LAN/tailnet only; never port-forward them to the public internet.
+The exact CLI flags for LAN binding are **TBD pending local Hermes version check**. Keep the
+Hermes ports on the LAN only; never port-forward them to the public internet.
 
 ### 4.3 Host configuration on the device
 
-Per host entry:
+One Hermes host entry in Phase 1 (multiple hosts are a later phase):
 
 | Field | Example |
 |---|---|
-| `name` | `home-hermes` |
-| `host` | `<hermes-host>` or `hermes.example.lan` |
-| `dashboard_port` | `9120` |
-| `api_port` | `8642` |
-| `dashboard_auth` | `session-token` / `basic` |
-| `dashboard_credential` | stored in NVS |
+| `ssid` | `<wifi-name>` |
+| `password` | stored in NVS, never logged |
+| `hermes_url` | `http://<hermes-host>:9119` |
+| `api_url` | `http://<hermes-host>:8642` (optional; default port 8642 on the same host) |
+| `dashboard_token` | stored in NVS |
 | `api_key` | stored in NVS |
-| `profile` | optional Hermes profile prefix (`/p/<profile>/...` on the API server when profile multiplexing is enabled) |
+| `device_name` | optional |
+| `timezone` | optional |
+| `active_profile` | profile `name` chosen in the agent picker; empty until the first pick |
 
 ### 4.4 Reachability check
 
-- `GET /api/status` on the dashboard backend, and `GET /v1/health` on the API server.
-- Run at boot, on wake, before flushing the outbox, and periodically in docked mode.
-- Result drives the status indicator on screen (see 6.4).
+- Dashboard: `GET /api/status` (no auth required). Success is HTTP 200.
+- API server: `GET /v1/health` (same handler as `GET /health`; no auth on that handler in
+  `gateway/platforms/api_server.py` `_handle_health`). Success is HTTP 200 and JSON
+  `"status": "ok"`.
+- Run after Wi-Fi connects, on wake, and when the user opens Settings or the agent picker.
+- Result drives the status indicator (see 6.6).
+- 401/403 on an authenticated call shows "Check credentials". A transport failure shows
+  "Offline".
 
-### 4.5 Conversational prompt and response
+### 4.5 Agent listing and addressing
 
-Request (API server, OpenAI Responses-style):
+A Hermes **agent** on the device is a Hermes **profile**. `/v1/models` does **not** list
+profiles.
+
+**List agents (dashboard):**
 
 ```http
-POST /v1/responses HTTP/1.1
+GET /api/profiles HTTP/1.1
+Host: <hermes-host>:9119
+Authorization: Bearer <HERMES_DASHBOARD_SESSION_TOKEN>
+```
+
+Verified in `hermes_cli/web_routers/profiles.py` `list_profiles_endpoint` (`GET /api/profiles`)
+and `_profile_to_dict`. Response:
+
+```json
+{"profiles": [{"name": "default", "display_name": "", "description": "", "is_default": true, "gateway_running": true}], "unfinished_deletes": []}
+```
+
+Pinax keeps, for each row: `name` (required), `display_name` (use `name` when empty),
+`description`, `is_default`, `gateway_running`. Pinax **does not display or store** the
+`path` field. Rows without a `name` are skipped. `GET /api/profiles/active` returns
+`{"active": "...", "current": "..."}` and is informational only; it does not select the
+device's conversation target.
+
+**What `/v1/models` actually returns (API server):**
+
+```http
+GET /v1/models HTTP/1.1
 Host: <hermes-host>:8642
+Authorization: Bearer <API_SERVER_KEY>
+```
+
+`_handle_models` returns `{"object": "list", "data": [{"id": "<advertised-name>", ...}]}`.
+The advertised id is the active profile name, or `"hermes-agent"` for the default profile
+(`_resolve_model_name`). Under `/p/<profile>/` the primary id follows that profile. Pinax
+may call this as a per-profile API-server probe after the user picks an agent. It is not
+the agent list.
+
+**Address a chosen agent (API server):**
+
+When `gateway.multiplex_profiles` is true, secondary profiles are reached at
+`/p/<profile>/...` on the shared listener (`api_server.py` module docstring;
+`api_server_profile_prefix.py` `resolve_request_profile`). An unknown prefix returns HTTP
+404 with `{"error": "Unknown or unconfigured profile", "code": "profile_unknown"}`.
+
+Phase 1 URL rule (no runtime guess):
+
+- Profile `default`: unprefixed paths, for example `POST /api/sessions`.
+- Any other profile `name`: prefix every API-server path with `/p/<name>`, for example
+  `POST /p/<name>/api/sessions`.
+- Dashboard routes used by Pinax (`/api/profiles`, `/api/audio/transcribe`,
+  `/api/plugins/kanban/...`, `/api/status`) stay unprefixed. Transcription accepts an
+  optional `profile` query argument in `hermes_cli/web_routers/audio.py`; Phase 1 omits it
+  and uses the dashboard's current profile for speech-to-text. The chat turn still goes to
+  the chosen API-server profile.
+
+### 4.6 Per-agent conversation session
+
+Each profile keeps its own session id in NVS (`pinax_cfg` key `sid_<name>` truncated to the
+15-character NVS key limit by hashing the profile name the same way EBOOK-SPEC.md hashes
+book slugs: `sid_` plus 11 hex chars of a stable hash). Switching agents loads that
+profile's session id; it does not reuse another profile's session.
+
+Create (once per profile, or after HTTP 404 on chat):
+
+```http
+POST /api/sessions HTTP/1.1
 Authorization: Bearer <API_SERVER_KEY>
 Content-Type: application/json
 
-{"model": "hermes-agent", "input": "What is on the kanban board today?"}
+{"title": "pinax"}
 ```
 
-Alternative: `POST /v1/chat/completions` with `messages`.
+Success is HTTP 201 and `{"object": "hermes.session", "session": {"id": "<session_id>", ...}}`
+(`_handle_create_session`, `_session_response`). Store `session.id`.
 
-Response handling on the device:
+One turn:
 
-- **Streaming:** if the chosen endpoint streams server-sent events, the device appends text
-  as it arrives and refreshes the transcript region partially at a limited rate (e-ink
-  cannot keep up with token-rate updates; coalesce to at most one partial refresh every
-  ~1–2 s). Streaming support and event format for Pinax's chosen endpoint:
-  **TBD pending local Hermes version check**.
-- **Non-streaming / polling fallback:** send the request, show "Thinking…" with an animated
-  status glyph updated by partial refresh, and wait for the full JSON response. For
-  long-running agent work, `POST /v1/runs` + `GET /v1/runs/{run_id}` /
-  `GET /v1/runs/{run_id}/events` exist on the API server and may be used to poll progress
-  (**TBD pending local Hermes version check** for payload shapes).
-- **Session continuity:** keep conversation context across turns. Options: resend prior
-  turns, or use the API server sessions API (`/api/sessions`,
-  `/api/sessions/{session_id}/chat`, `/api/sessions/{session_id}/chat/stream`).
-  Chosen mechanism: **TBD pending local Hermes version check**.
-- **Timeouts:** configurable; default 120 s for a full agent turn. On timeout the prompt
-  stays in the transcript marked "no reply yet" and can be retried.
+```http
+POST /api/sessions/<session_id>/chat HTTP/1.1
+Authorization: Bearer <API_SERVER_KEY>
+Content-Type: application/json
 
-Response formatting for e-ink:
+{"message": "<user text>"}
+```
 
-- Render Markdown minimally: headings bold, lists, code blocks in a monospace font, links as
-  text. Strip images and render a placeholder.
-- Keep a short display summary at the top when the reply is long; the full reply is
-  scrollable with Up/Down (or swipe).
-- Optional prompt prefix configured on the device, e.g. "Answer concisely for a small
-  e-ink screen", so replies suit the display. Off by default.
+`_session_chat_user_message` accepts `message` or `input`. Pinax sends `message`. Success
+body (`_handle_session_chat`):
 
-### 4.6 Voice push-to-talk pipeline
+```json
+{"object": "hermes.session.chat.completion", "status": "...", "session_id": "...",
+ "message": {"role": "assistant", "content": "<reply text>"}}
+```
+
+Pinax renders `message.content`. Empty content shows "No reply text". Timeout default 120 s.
+On timeout the prompt stays on screen marked "no reply yet".
+
+`POST /v1/responses` remains available on the API server; Phase 1 conversation continuity
+uses the sessions API above, not a client-side transcript replay.
+
+Non-streaming is the Phase 1 path: show "Thinking…" until the full JSON response arrives.
+Streaming (`POST /api/sessions/{session_id}/chat/stream`) is deferred.
+
+### 4.7 Voice push-to-talk pipeline
 
 ```mermaid
 sequenceDiagram
@@ -268,61 +346,54 @@ sequenceDiagram
     U->>P: Release button
     P->>D: POST /api/audio/transcribe {data_url: "data:audio/wav;base64,..."}
     D-->>P: {ok, transcript, provider}
-    P-->>U: Show transcript for confirmation (optional)
-    P->>A: POST /v1/responses {input: transcript}
-    A-->>P: Agent reply
-    P-->>U: Render reply on e-ink (scroll with Up/Down)
+    P-->>U: Show transcript; OK sends, Down cancels
+    P->>A: POST /api/sessions/{id}/chat {message: transcript}
+    A-->>P: {message: {content: reply}}
+    P-->>U: Render reply on e-ink (page with Up/Down)
 ```
 
-- Transcription endpoint (verified in source): `POST /api/audio/transcribe` on the
-  dashboard backend. Body: `{"data_url": "data:<mime>;base64,<audio>", "mime_type": "<mime>"}`;
-  the payload must be a base64 data URL. Response: `{"ok": true, "transcript": "...", "provider": "..."}`.
-  An empty transcript means no speech was detected. Upload size limit applies (413 when
-  exceeded). Which MIME types the host decoder accepts (e.g. `audio/wav`) is
-  **TBD pending local Hermes version check**.
-- Streaming alternative: WebSocket `/api/audio/transcribe-stream` (client sends
-  `{"sample_rate": N}`, then binary s16le mono PCM frames, then `{"eos": true}`; server
-  returns partial and final transcripts). It requires a socket ticket minted for that
-  stream, so it is deferred: **TBD pending local Hermes version check**.
+- Transcription endpoint: `POST /api/audio/transcribe` on the dashboard backend
+  (`hermes_cli/web_routers/audio.py`). Body: `{"data_url": "data:<mime>;base64,<audio>", "mime_type": "<mime>"}`.
+  The data URL must be base64. `audio/wav` is in `_AUDIO_MIME_EXTENSIONS`. Response:
+  `{"ok": true, "transcript": "...", "provider": "..."}`. An empty transcript means no
+  speech was detected. Upload over the size limit returns 413.
 - Recording limits: default max 30 s per utterance (16 kHz, 16-bit mono ≈ 960 KB), buffered
-  in PSRAM.
-- Confirmation: optional "send / edit / cancel" step after transcription (default on).
-- Agent-side: the transcript is sent as a normal chat turn. Hermes may also act on Kanban
-  requests phrased in natural language ("add a card …"), which gives voice card creation
-  without a dedicated endpoint.
+  in PSRAM. The microphone is powered only while recording.
+- Confirmation is **on** in Phase 1: after transcription the screen shows the transcript;
+  OK sends it as the chat `message`; Down cancels and discards the clip.
+- The transcript is sent as a normal session chat turn to the **chosen** agent (§4.5, §4.6).
 
-### 4.7 Multi-agent / multi-host switching
+### 4.8 Agent picker (device)
 
-- The device stores a list of Hermes hosts (4.3) and one active host.
-- Switching: Settings → Hermes hosts, or a long-press shortcut on the Home screen.
-- Each host keeps its own conversation session and active Kanban board selection.
-- Profiles on one host: if Hermes multiplexes profiles under `/p/<profile>/` on the API
-  server, a host entry may pin a profile. Kanban boards are selected with the `board`
-  query parameter (see KANBAN-SPEC.md).
+- After Hermes is reachable, `GET /api/profiles` fills the picker.
+- The picker lists `display_name` or `name`, one row per profile, Up/Down to move, OK to
+  choose.
+- The chosen `name` is stored as `active_profile` in NVS and shown on Home and Conversation.
+- If the list is empty or the request fails, the picker shows "Offline" or "Check
+  credentials" and keeps the previous choice if one exists.
+- Picking a different agent switches the session id as in §4.6. It does not delete the
+  previous agent's session id.
 
-### 4.8 Quiet-home defaults
+### 4.9 Quiet-home defaults
 
 - The buzzer (Sticky: GPIO48 PWM passive buzzer) is **disabled by default**. No boot chime,
   no notification tones, no error beeps.
-- All status feedback is visual: status bar icons and short text on e-ink
-  (e.g. listening, sending, thinking, offline, queued).
-- Settings may opt in to buzzer tones or (future hardware) haptics; opt-in persists per device.
-- Microphone is only powered while recording (Sticky mic load switch), and the screen shows
-  a clear "Listening…" indicator whenever it is on.
+- All status feedback is visual: status bar icons and short text on e-ink.
+- Microphone is only powered while recording, and the screen shows "Listening…" whenever
+  it is on.
 
-### 4.9 Offline queue and graceful degradation
+### 4.10 Wi-Fi status, reconnect, and unreachable Hermes
 
-- **Outbox (chat prompts only):** prompts made while the host is unreachable are stored in
-  a persistent FIFO outbox with timestamps. Kanban is live-only: Kanban card changes are
-  never queued offline (KANBAN-SPEC.md §6).
-- **Flush:** on reconnect, replay in order; stop and surface an error on the first rejected
-  item rather than dropping it silently.
-- **Chat prompts** are not auto-sent after a long delay without showing them first
-  (configurable; default: ask on screen before sending prompts older than 10 minutes).
-- **Reads:** show the cached conversation with a "last updated" time and an offline badge.
-  The Kanban screen shows "Offline" when the host is unreachable.
-- **Wi-Fi loss:** retry with exponential backoff; in battery mode, stop retrying and wait for
-  the next user interaction to save power.
+- After configuration is stored, the device joins the saved SSID as a station.
+- Status values: `connecting`, `connected` (SSID and IP shown only on the device),
+  `failed`, `reconnecting`.
+- On Wi-Fi loss: retry with exponential backoff starting at 1 s, cap 30 s, while USB-powered
+  or while the user is interacting. After the idle timeout on battery, stop retrying until
+  the next button press.
+- Hermes unreachable: Conversation and Kanban show "Offline". Phase 1 does **not** queue
+  prompts for later replay (outbox replay is a later phase). The last reply stays on screen
+  marked stale.
+- Changing Wi-Fi or host is done from Settings (§6.5) or by provisioning again (§5).
 
 ---
 
@@ -333,19 +404,21 @@ Zero-cloud provisioning: no vendor app, no account, no internet.
 1. First boot without stored configuration shows the setup screen. Options:
    - **USB-C serial (primary):** the host tool `tools/pinax-provision.py config` sends one
      line `PINAX_SET_CONFIG {json}` over the USB-C serial port. The device validates the
-     JSON, stores it in NVS, and replies `PINAX_OK` or `PINAX_ERR <reason>`.
+     JSON, stores it in NVS namespace `pinax_cfg`, and replies `PINAX_OK` or
+     `PINAX_ERR <reason>`.
    - **Local setup access point:** the device starts an open AP named `Pinax-Setup` and
      serves a small setup page at `http://192.168.4.1` in any browser. The AP stops as
      soon as configuration is saved.
-   - microSD file `pinax-config.json` (removed after import).
-   - BLE provisioning from a phone (Phase 2/3).
-   Configuration JSON fields: `ssid`, `password`, `hermes_url` (for example
-   `http://<hermes-host>:9119`), optional `api_url`, `device_name`, `timezone`.
+   Configuration JSON fields: `ssid` (required), `password`, `hermes_url` (required,
+   `http://` or `https://`), optional `api_url`, `dashboard_token`, `api_key`,
+   `device_name`, `timezone`.
    Secrets are never echoed back over serial or shown on the setup page.
-2. Setup collects: Wi-Fi SSID/password, Hermes host address and ports, dashboard credential,
-   API server key, device name, time zone.
-3. Credentials are stored in NVS (flash encryption recommended where supported) and never
-   displayed in full after entry.
+   `PINAX_GET_STATUS` returns `configured`, `ssid`, and `hermes_url` only.
+2. Setup collects: Wi-Fi SSID/password, Hermes dashboard URL, API server URL, dashboard
+   session token, API server key, device name, time zone.
+3. Credentials are stored in NVS and never displayed in full after entry.
+4. Settings can replace SSID, password, `hermes_url`, `api_url`, `dashboard_token`, and
+   `api_key` and then reconnect (§6.5).
 
 ---
 
@@ -356,46 +429,39 @@ Display HAL.
 
 ### 6.1 Navigation model
 
-- Screens: **Home**, **Conversation**, **Kanban**, **Status/Settings**, **Reader**
-  (library and reading screens, see [EBOOK-SPEC.md](EBOOK-SPEC.md)).
-- Modes: **Kanban / Hermes** mode (Home, Conversation, Kanban, Settings) and **Reader**
-  mode. A long-press of OK (AI button, at least 1.5 s) switches between the two modes.
-- Touch: tap targets, swipe left/right between top-level screens.
+Phase 1 screens: **Setup**, **Wi-Fi status**, **Home**, **Agent picker**, **Conversation**,
+**Kanban** (read-only), **Settings**.
+
 - Buttons: AI/OK = primary action (select / push-to-talk hold); Up/Down = scroll or move
-  selection; long-press AI = back to Home.
+  selection; long-press AI (≥ 1.5 s) = back to Home.
+- Reader mode is not part of Phase 1. The OK long-press does not switch to a reader.
 
-### 6.2 Home / Quick Prompt
+### 6.2 Home
 
-- Large clock and date (RTC), connection status, active Hermes host name.
-- Quick actions: **Talk** (push-to-talk), **Type** (BLE keyboard or on-screen keyboard),
-  **Kanban**, **Presets**.
-- Preset prompts: user-configurable list (e.g. "Summarize my kanban board", "What changed
-  today?").
-- Last reply preview (first lines), tap to open Conversation.
+- Connection status, active Hermes host (URL host only), chosen agent name.
+- Actions: **Talk**, **Agents**, **Kanban**, **Settings**.
+- Last reply preview (first lines); OK opens Conversation.
 
-### 6.3 Active Conversation
+### 6.3 Conversation
 
-- Scrollable transcript, newest at bottom; user turns and Hermes turns visually distinct
-  (Hermes turns indented with a left rule).
-- Page indicator ("3/7") and Up/Down scrolling by page.
-- Input bar at bottom: Talk, Type, Presets.
-- Queued/unsent turns marked with an icon.
+- Chosen agent name in the header.
+- Reply text, paginated. Page indicator ("3/7"). Up/Down change page.
+- Hold AI to talk. Status line: Listening… / Transcribing… / Thinking… / Offline /
+  Check credentials.
 
 ### 6.4 Kanban Board
 
-See [KANBAN-SPEC.md](KANBAN-SPEC.md).
+See [KANBAN-SPEC.md](KANBAN-SPEC.md). Phase 1 is read-only: column list and card titles.
+No move, no edit, no create.
 
-### 6.5 Status / Sensors / Settings
+### 6.5 Settings
 
-- Connection: Wi-Fi SSID, signal, IP (shown only on device), active transport (LAN / bridge).
-- Hermes hosts: list, active host, reachability of dashboard backend and API server,
-  auth status (ok / 401).
-- Kanban: active board, last sync time, cache size, pending changes.
-- Power: source, battery %, charging, power mode (docked / battery), sleep timeouts.
-- Device: firmware version, **display controller detected (SSD1677 / SSD2677)**, microSD
-  present, temperature/humidity (SHT40), free memory.
-- Sound: buzzer **off** by default; opt-in toggle and volume.
-- Display: rotation, partial-refresh limit before full refresh.
+- Wi-Fi: status, reconnect, start `Pinax-Setup` again to change SSID/password.
+- Hermes: `hermes_url`, `api_url`, reachability of dashboard and API server, auth status
+  (ok / 401). Tokens are shown as set / not set, never in full.
+- Agent: current `active_profile`, open the picker.
+- Device: firmware version, display controller detected (SSD1677 / SSD2677).
+- Sound: buzzer off by default.
 
 ### 6.6 Status indicator vocabulary (visual)
 
@@ -403,9 +469,8 @@ See [KANBAN-SPEC.md](KANBAN-SPEC.md).
 |---|---|
 | Connected, idle | filled dot |
 | Listening (mic on) | filled circle + "Listening…" |
-| Thinking / waiting | pulsing half-tone glyph (partial refresh) |
+| Thinking / waiting | "Thinking…" |
 | Offline | hollow dot + "Offline" |
-| Outbox pending | small counter badge |
 | Auth error | "!" + "Check credentials" |
 
 ---
@@ -414,51 +479,57 @@ See [KANBAN-SPEC.md](KANBAN-SPEC.md).
 
 | ID | Requirement | Phase |
 |---|---|---|
-| R1 | Connect to a local Hermes host over Wi-Fi LAN with session-token or basic auth, no internet | 1 |
-| R2 | Send text prompts and display replies, scrollable | 1 |
-| R3 | View Kanban board, columns, card details | 1 |
-| R4 | Move Kanban cards between columns and mark done | 1 |
-| R5 | Offline cache of the last conversation; Kanban is live-only (no offline Kanban cache or edit queue) | 1 |
-| R6 | Buzzer muted by default; visual status feedback | 1 |
-| R7 | Support both Sticky display controllers | 1 |
-| R8 | Docked always-on and battery deep-sleep modes | 1 |
-| R9 | Push-to-talk voice via Hermes transcription | 2 |
-| R10 | Create/edit Kanban cards, comments | 2 |
-| R11 | BLE HID keyboard input | 2 |
-| R12 | Offline outbox with replay | 2 |
-| R13 | Multiple Hermes hosts, switchable | 2 |
-| R14 | BLE GATT phone bridge for tailnet roaming | 3 |
-| R15 | Second hardware target (Linux SBC + e-ink) with native Tailscale/Headscale | 3 |
-| R16 | Zero-cloud provisioning over USB-C serial JSON and the local `Pinax-Setup` AP | 1 |
-| R17 | Offline ebook reader: TXT/Markdown/prepared EPUB, microSD `/sdcard/books/` primary with LittleFS fallback, NVS bookmarks, Wi-Fi off | 1 |
+| R1 | Connect to a local Hermes host over Wi-Fi LAN with session-token auth, no internet | 1 |
+| R2 | List Hermes profiles and pick any one agent | 1 |
+| R3 | Send a text turn to the chosen agent and display the reply, paginated | 1 |
+| R4 | View Kanban board and card titles, read-only | 1 |
+| R5 | Buzzer muted by default; visual status feedback | 1 |
+| R6 | Support both Sticky display controllers | 1 |
+| R7 | Push-to-talk voice via Hermes `/api/audio/transcribe` | 1 |
+| R8 | Zero-cloud provisioning over USB-C serial JSON and the local `Pinax-Setup` AP | 1 |
+| R9 | Wi-Fi status, reconnect, and Settings to change network or host | 1 |
+| R10 | Move Kanban cards between columns and mark done | later |
+| R11 | Create/edit Kanban cards, comments | later |
+| R12 | Offline ebook reader (EBOOK-SPEC.md) | later |
+| R13 | BLE HID keyboard input | later |
+| R14 | Offline outbox with replay | later |
+| R15 | Multiple Hermes hosts, switchable | later |
+| R16 | BLE GATT phone bridge and Tailscale/Headscale roaming | later |
+| R17 | Second hardware target (Linux SBC + e-ink) | later |
 
 ---
 
 ## 8. Phased build plan
 
-### Phase 1 — Wi-Fi LAN + Chat + Kanban view/move (Sticky)
+### Phase 1 — MVP (Sticky)
 
-- Target bring-up: power latch, display driver with SSD1677/SSD2677 detection, touch,
-  buttons, RTC, battery gauge.
-- Wi-Fi provisioning and Hermes host configuration.
-- Hermes client: reachability, `/v1/responses` chat, Kanban `GET /board`,
-  `GET /tasks/{id}`, `PATCH /tasks/{id}` for status moves.
-- Screens: Home, Conversation, Kanban, Settings.
-- Kanban live view and card moves directly against the live Kanban API (no offline Kanban cache).
-- Quiet defaults.
-- Offline ebook reader mode (EBOOK-SPEC.md): library on microSD with flash fallback.
+Owner MVP, in build order:
 
-### Phase 2 — Voice + Kanban editing + keyboard
+- Host CI that builds the PlatformIO project with no hardware attached.
+- Power-hold pins and a serial boot log.
+- E-paper panel ID detect (SSD1677 / SSD2677) and a full-refresh test pattern.
+- Button input events.
+- NVS config store.
+- USB-C serial provisioning and `Pinax-Setup` captive portal at `192.168.4.1`.
+- Wi-Fi connect, reconnect, and status screen.
+- Hermes reachability (`GET /api/status`, `GET /v1/health`).
+- Agent list (`GET /api/profiles`) and picker screen.
+- Text chat turn to the chosen agent (`POST /api/sessions`, `POST /api/sessions/{id}/chat`)
+  with reply rendering and pagination.
+- PDM capture to WAV in PSRAM.
+- Transcribe upload and confirm screen.
+- Voice turn end-to-end.
+- Kanban board fetch and read-only list screen.
+- Settings screen to change network and host.
 
-- PDM capture, WAV upload to `/api/audio/transcribe`, confirmation step.
-- Kanban create (`POST /tasks`), edit title/body, comments.
-- BLE HID keyboard support.
-- Persistent outbox and replay; multiple Hermes hosts.
+Quiet defaults. Both panel controllers. No stock-firmware backup step.
 
-### Phase 3 — Roaming and more hardware
+### Later phases (deferred)
 
-- BLE 5.0 GATT phone bridge that forwards Pinax requests over the phone's
-  Tailscale/Headscale connection.
-- Second target: Linux SBC (e.g. Raspberry Pi Zero 2 W) + e-ink HAT running Pinax Core with
-  native Tailscale/Headscale.
-- Evaluate experimental native MCU Tailscale clients (see TAILSCALE-DESIGN.md).
+- Offline ebook reader (EBOOK-SPEC.md). Keep the spec; do not implement it in Phase 1.
+- Kanban card moves, mark done, create, edit, comments.
+- BLE HID keyboard.
+- Persistent outbox and replay.
+- Multiple Hermes hosts.
+- Tailscale/Headscale and the BLE phone bridge (TAILSCALE-DESIGN.md).
+- Second hardware target.

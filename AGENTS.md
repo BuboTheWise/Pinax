@@ -71,8 +71,10 @@ Before pushing, scan the diff for the items above.
 
 - Read the relevant spec in `docs/` before changing behavior; update the spec in the same
   change when behavior or protocol details change.
-- Mark any Hermes API detail that has not been verified against a running Hermes version as
-  `TBD pending local Hermes version check`. Do not invent endpoints.
+- Mark any Hermes API detail that has not been verified against upstream source or a running
+  Hermes version as `TBD pending local Hermes version check`. Do not invent endpoints.
+  Phase 1 agent listing is `GET /api/profiles` on the dashboard backend; `/v1/models` is
+  not a profile list (SPEC.md §4.5).
 - Keep changes small and self-contained; one logical change per commit.
 - Core logic (protocol parsing, screen layout, queues) should be testable on the host
   without hardware; add host-side unit tests where practical.
