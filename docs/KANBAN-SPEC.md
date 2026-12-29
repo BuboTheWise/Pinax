@@ -1,19 +1,21 @@
 # Pinax Hermes Kanban Specification
 
 Status: draft specification.
-The Hermes Kanban board is a **first-class** Pinax screen: the device must be able to see
-the board and manage cards, not just chat.
+The Hermes Kanban board is a **first-class** Pinax screen.
 
-**Live-only.** Kanban on Pinax is an interactive live view of the Hermes Kanban API.
-Pinax reads the board and moves or edits cards directly against the live API. There is
+**Phase 1 (MVP) is read-only:** the device fetches the live board and shows columns and
+card titles. Card moves, mark-done, create, edit, and comments are later phases
+(SPEC.md §8).
+
+**Live-only.** Kanban on Pinax is a live view of the Hermes Kanban API. There is
 **no offline Kanban cache and no offline edit queue**: when the Hermes host is
-unreachable, the Kanban screen shows an "Offline" notice instead of board data, and card
-changes are not accepted until the host is reachable again. The microSD card is reserved
-for offline Ebook Reader storage (see [EBOOK-SPEC.md](EBOOK-SPEC.md)).
+unreachable, the Kanban screen shows an "Offline" notice instead of board data.
+The microSD card is reserved for the later offline Ebook Reader
+(see [EBOOK-SPEC.md](EBOOK-SPEC.md)).
 
 ## 1. Upstream verification
 
-Verified against `NousResearch/hermes-agent` `main`, commit `2f8381f` (2026-12-23), files:
+Verified against `NousResearch/hermes-agent` `main`, commit `a892beb8c6cd46b828145f73bc1285ed9da787e2` (2026-12-29), files:
 
 - `plugins/kanban/dashboard/plugin_api.py` (backend routes)
 - `plugins/kanban/dashboard/manifest.json` (plugin manifest; UI tab at `/kanban`)
@@ -114,11 +116,11 @@ Hermes Kanban has no separate "tags" field; Pinax treats `tenant`, `project_id`,
 
 | Method | Path | Purpose | Phase |
 |---|---|---|---|
-| GET | `/board` | Full board grouped by column. Query: `tenant`, `include_archived`, `board`, `workflow_template_id`, `current_step_key`. Returns `columns: [{name, tasks[]}]`, `tenants`, `assignees`, `latest_event_id`, `now` | 1 |
-| GET | `/tasks/{task_id}` | Card detail: `task`, `comments`, `events`, `attachments`, `links` (`parents`, `children`), `link_tasks`, `child_results`, `runs` | 1 |
-| PATCH | `/tasks/{task_id}` | Update `status`, `assignee`, `priority`, `title`, `body`, `result`, `block_reason`, `summary`, `metadata`, model/reasoning overrides. Returns `{"task": ...}` | 1 (status), 2 (edit) |
-| GET | `/workflow` | Columns and manual move allow-list | 1 |
-| GET | `/boards` | All boards with counts and the `current` slug | 1 |
+| GET | `/board` | Full board grouped by column. Query: `tenant`, `include_archived`, `board`, `workflow_template_id`, `current_step_key`. Returns `columns: [{name, tasks[]}]`, `tenants`, `assignees`, `latest_event_id`, `now` | 1 (read-only) |
+| GET | `/tasks/{task_id}` | Card detail: `task`, `comments`, `events`, `attachments`, `links` (`parents`, `children`), `link_tasks`, `child_results`, `runs` | later |
+| PATCH | `/tasks/{task_id}` | Update `status`, `assignee`, `priority`, `title`, `body`, `result`, `block_reason`, `summary`, `metadata`, model/reasoning overrides. Returns `{"task": ...}` | later |
+| GET | `/workflow` | Columns and manual move allow-list | later |
+| GET | `/boards` | All boards with counts and the `current` slug | later |
 | POST | `/tasks` | Create card. Body: `title` (required), `body`, `assignee`, `tenant`, `priority`, `parents`, `triage`, `idempotency_key`, `project_id`, others. Returns `{"task": ...}`, possibly with `warning` | 2 |
 | POST | `/tasks/{task_id}/comments` | Add comment. Body: `body` (required), `author`. Returns `{"ok": true}` | 2 |
 | POST | `/tasks/bulk` | Same patch for many ids; returns per-id `results` | 2 (optional) |
@@ -186,7 +188,7 @@ version check** (capture real responses from the target Hermes version during Ph
 │   P0  Update README                                                          │
 │   ...                                                                        │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ [↑ Up] [↓ Down] [Open] [Move…] [Done]                              1/2       │
+│ [↑ Up] [↓ Down] column/card                                 1/2       │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -210,22 +212,24 @@ version check** (capture real responses from the target Hermes version during Ph
 
 ### 4.3 Card detail
 
+Phase 1 shows the selected card title only. Full card detail is a later phase.
+
 - Title, status, priority, assignee, labels (`tenant`, `project_id`).
 - Body (scrollable), latest summary, result.
 - Comments and recent events (scrollable).
 - Links: parents/children with titles and statuses (from `link_tasks`).
-- Actions at the bottom: **Move…**, **Done**, **Comment** (Phase 2), **Back**.
+- Actions at the bottom: **Move…**, **Done**, **Comment**, **Back** (later phases).
 
 ### 4.4 Quick actions
 
 | Action | Implementation | Phase |
 |---|---|---|
-| Move column | "Move…" opens a list of allowed targets for the card's current status (from `/workflow`); `PATCH /tasks/{id}` with `status` | 1 |
-| Mark done | Shortcut for `PATCH` `{"status": "done"}`; confirm on screen first | 1 |
+| Move column | "Move…" opens a list of allowed targets for the card's current status (from `/workflow`); `PATCH /tasks/{id}` with `status` | later |
+| Mark done | Shortcut for `PATCH` `{"status": "done"}`; confirm on screen first | later |
 | Add card | Voice (push-to-talk → transcript → either `POST /tasks`, or a chat prompt asking Hermes to create the card), BLE keyboard / on-screen keyboard, or on-screen presets (saved title templates) | 2 |
 | Comment | Voice or keyboard → `POST /tasks/{id}/comments` | 2 |
-| Filter | By column, tenant, assignee, board, project | 1 (column/board), 2 (rest) |
-| Refresh | Manual refresh button; pull-down gesture on touch; periodic poll in docked mode | 1 |
+| Filter | By column, tenant, assignee, board, project | 1 (column only), later (rest) |
+| Refresh | Manual refresh; periodic poll while the Kanban screen is open and the device is on USB | 1 |
 
 Moves that the server refuses (409) leave the card where it was and show the server's
 reason (e.g. blocking parents).
